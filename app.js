@@ -1,5 +1,5 @@
 /* FOUNDRY-BUILT · Currency Converter — Foundry Tools (web). Uses CurrencyCore.
-   Fetches free daily rates (exchangerate.host, no key), caches them in localStorage for
+   Fetches free daily rates (open.er-api.com, then frankfurter.dev; no key), caches them in localStorage for
    offline use, and converts client-side. Honest about live-rate availability. */
 (function () {
   "use strict";
@@ -21,45 +21,62 @@
       el("div.rw-row", null,
         el("button.rw-btn.ghost", { onclick: swap }, "⇄ Swap"),
         el("button.rw-btn.ghost", { onclick: () => copy(document.getElementById("res").value) }, "Copy"),
-        el("button.rw-btn.ghost", { onclick: () => fetchRates(true) }, "↻ Refresh rates")),
+        el("button.rw-btn.ghost", { onclick: () => fetchRates() }, "↻ Refresh rates")),
       el("p.rw-note", { id: "status" })));
     document.getElementById("rw-year").textContent = new Date().getFullYear();
     boot();
   }
 
+  const NAMES = (() => { try { return new Intl.DisplayNames(["en"], { type: "currency" }); } catch { return null; } })();
+  const nameOf = c => { try { const n = NAMES && NAMES.of(c); return n && n !== c ? c + " — " + n : c; } catch { return c; } };
+
   function fillSelects() {
     const codes = CurrencyCore.list(table);
-    for (const id of ["from", "to"]) {
-      const sel = document.getElementById(id); const cur = sel.value;
-      sel.replaceChildren(...codes.map(c => el("option", { value: c, selected: c === cur ? "" : null }, c)));
+    for (const [id, first] of [["from", "USD"], ["to", "EUR"]]) {
+      const sel = document.getElementById(id), want = codes.includes(sel.value) ? sel.value : first;
+      sel.replaceChildren(...codes.map(c => el("option", { value: c }, nameOf(c))));
+      sel.value = want;
     }
-    document.getElementById("from").value = document.getElementById("from").value || "USD";
-    document.getElementById("to").value = document.getElementById("to").value || "EUR";
   }
 
-  async function boot() {
-    const cached = localStorage.getItem(CACHE_KEY);
-    if (cached) { try { table = JSON.parse(cached); fillSelects(); document.getElementById("from").value = "USD"; document.getElementById("to").value = "EUR"; calc(); status("Using cached rates."); } catch {} }
-    fetchRates(false);
+  // Two free sources, no key: the first lists about 160 currencies, the second (European
+  // Central Bank rates) about 30 and is used only when the first does not answer.
+  const SOURCES = [
+    { name: "ExchangeRate-API", link: "https://www.exchangerate-api.com", url: "https://open.er-api.com/v6/latest/USD" },
+    { name: "Frankfurter (European Central Bank)", link: "https://frankfurter.dev", url: "https://api.frankfurter.dev/v1/latest?base=USD" },
+  ];
+  const FRESH = 6 * 3600 * 1000; // rates change once a day, so a recent copy is used as it is
+
+  function show(lead) {
+    const src = SOURCES.find(s => s.name === table.source);
+    const credit = src ? el("a", { href: src.link, target: "_blank", rel: "noopener" }, "Rates by " + src.name) : "";
+    status([lead + (table.date ? " " + table.date : "") + ". ", credit]);
   }
 
-  async function fetchRates(force) {
-    status("Fetching latest rates…");
+  function boot() {
     try {
-      const r = await fetch("https://api.exchangerate.host/latest?base=USD");
-      const j = await r.json();
-      if (!j || !j.rates) throw new Error("bad response");
-      table = { base: j.base || "USD", rates: j.rates, date: j.date };
-      localStorage.setItem(CACHE_KEY, JSON.stringify(table));
-      fillSelects(); if (!document.getElementById("from").value) document.getElementById("from").value = "USD";
-      document.getElementById("to").value = document.getElementById("to").value || "EUR";
-      calc(); status(`Live rates · base ${table.base}${table.date ? " · " + table.date : ""}.`);
-    } catch (e) {
-      if (table) status("Offline — using cached rates (" + (table.date || "saved") + ").");
-      else status("Could not load rates (offline and no cache). Rates fetched from exchangerate.host when online.", true);
-    }
+      const c = JSON.parse(localStorage.getItem(CACHE_KEY));
+      if (c) { table = Object.assign(CurrencyCore.parse(c), { source: c.source, saved: c.saved }); fillSelects(); calc(); }
+    } catch { table = null; }
+    if (table && Date.now() - table.saved < FRESH) show("Daily rates from"); else fetchRates();
   }
-  function status(msg, err) { const s = document.getElementById("status"); s.innerHTML = `<span class="${err ? "rw-err" : "rw-note"}">${msg}</span>`; }
+
+  async function fetchRates() {
+    status("Fetching latest rates…");
+    for (const src of SOURCES) {
+      try {
+        const r = await fetch(src.url, { signal: AbortSignal.timeout(10000) });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        table = Object.assign(CurrencyCore.parse(await r.json()), { source: src.name, saved: Date.now() });
+      } catch { continue; }
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(table)); } catch {}
+      fillSelects(); calc(); show("Daily rates from");
+      return;
+    }
+    if (table) show("Could not reach the rate services. Using saved rates from");
+    else status("Could not load rates. Check your connection, then press Refresh rates.", true);
+  }
+  function status(msg, err) { const s = document.getElementById("status"); s.className = err ? "rw-err" : "rw-note"; s.replaceChildren(...[].concat(msg)); }
 
   function calc() {
     if (!table) return;

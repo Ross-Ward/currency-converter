@@ -20,5 +20,19 @@
     return inBase * rateTo;
   }
   function list(table) { return table && table.rates ? [...new Set([table.base].concat(Object.keys(table.rates)))].sort() : []; }
-  return { convert, list };
+  // Turn a provider's reply into { base, date, rates }, or throw. Only real positive numbers
+  // under three-letter codes get through, so a changed or broken reply never reaches the page.
+  function parse(j) {
+    if (!j || typeof j !== "object" || j.result === "error" || !j.rates || typeof j.rates !== "object") throw new Error("Unexpected reply");
+    const base = j.base_code || j.base;
+    if (!/^[A-Z]{3}$/.test(base || "")) throw new Error("Unexpected reply");
+    const rates = {};
+    for (const c of Object.keys(j.rates)) { const v = j.rates[c]; if (/^[A-Z]{3}$/.test(c) && typeof v === "number" && isFinite(v) && v > 0) rates[c] = v; }
+    if (Object.keys(rates).length < 2) throw new Error("No rates in reply");
+    const t = j.time_last_update_unix;
+    const date = typeof t === "number" ? new Date(t * 1000).toISOString().slice(0, 10)
+      : /^\d{4}-\d{2}-\d{2}$/.test(j.date || "") ? j.date : "";
+    return { base, date, rates };
+  }
+  return { convert, list, parse };
 });
